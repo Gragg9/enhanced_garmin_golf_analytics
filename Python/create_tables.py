@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS rounds_stage (
     wind_speed_mph  DOUBLE,
     precip_mm       DOUBLE,
     steps           INTEGER,
+            
+    round_type      VARCHAR,
 
     loaded_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -54,64 +56,6 @@ CREATE TABLE IF NOT EXISTS holes_stage (
     fairway_outcome  VARCHAR,
 
     loaded_at        TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-
-    PRIMARY KEY (round_id, hole)
-);
-            
-
-""")
-
-
-con.execute("""
-CREATE TABLE IF NOT EXISTS rounds (
-    round_id        BIGINT PRIMARY KEY,
-    course_id       BIGINT NOT NULL,
-
-    course          VARCHAR NOT NULL,
-    city            VARCHAR,
-    state           VARCHAR,
-
-    start_time      TIMESTAMP NOT NULL,
-    end_time        TIMESTAMP NOT NULL,
-
-    tee_box         VARCHAR,
-
-    tee_rating      DOUBLE,
-    tee_slope       INTEGER,
-
-    holes_completed INTEGER NOT NULL,
-
-    temp_f          DOUBLE,
-    wind_speed_mph  DOUBLE,
-    precip_mm       DOUBLE,
-    
-    steps           INTEGER,
-            
-    course_rank     INTEGER,
-    handicap_diff   DOUBLE, 
-);
-""")
-
-# ------------------------------------------------------------------
-# Create holes table
-# ------------------------------------------------------------------
-
-con.execute("""
-CREATE TABLE IF NOT EXISTS holes (
-    round_id         BIGINT NOT NULL,
-
-    hole             INTEGER NOT NULL,
-    par              INTEGER NOT NULL,
-    strokes          INTEGER NOT NULL,
-
-    putts            INTEGER,
-    penalties        INTEGER,
-    hole_handicap    INTEGER,
-    fairway_outcome  VARCHAR,
-        
-    GIR              BOOLEAN,
-    BGIR             BOOLEAN,
-    strokes_received INT
 
     PRIMARY KEY (round_id, hole)
 );

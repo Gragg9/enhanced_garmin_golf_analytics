@@ -30,10 +30,11 @@ def load_rounds(con, rounds_stage):
             temp_f,
             wind_speed_mph,
             precip_mm, 
-            steps
+            steps,
+            round_type
         )
         VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
         )
         """,
         [
@@ -53,6 +54,7 @@ def load_rounds(con, rounds_stage):
                 r["wind_speed_mph"],
                 r["precip_mm"],
                 r["steps"],
+                r["round_type"]
             )
             for r in rows
         ],

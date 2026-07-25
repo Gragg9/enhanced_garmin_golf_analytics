@@ -45,12 +45,15 @@ class ParsedRound:
     
     steps: int
 
+    round_type: str
+
     holes: list[ParsedHole]
 
     # Weather at hole 1 / tee time
     temp_f: float | None = None
     wind_speed_mph: float | None = None
     precip_mm: float | None = None
+
 
 
 def read_raw_json(json_path: str) -> dict:
@@ -173,13 +176,15 @@ def parse_round(detail: dict, course_lookup: dict[int, dict]) -> ParsedRound:
 
         holes_completed=scorecard["holesCompleted"],
 
+        round_type=scorecard["roundType"],
+
         holes=parse_holes(scorecard, course),
 
         temp_f=weather["temp_f"],
         wind_speed_mph=weather["wind_speed_mph"],
         precip_mm=weather["precip_mm"],
 
-        steps=scorecard["stepsTaken"]
+        steps=scorecard["stepsTaken"], 
     )
 
 
@@ -211,6 +216,7 @@ def round_to_dict(r: ParsedRound) -> dict:
         "wind_speed_mph": r.wind_speed_mph,
         "precip_mm": r.precip_mm,
         "steps": r.steps,
+        "round_type": r.round_type
     }
 
 
