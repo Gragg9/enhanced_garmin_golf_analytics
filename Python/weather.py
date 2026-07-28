@@ -40,16 +40,19 @@ def get_weather_near_point(lat_semicircles: int, lon_semicircles: int, start) ->
     point = ms.Point(lat, lon)
     stations = ms.stations.nearby(point, limit=5)
 
-    if stations.empty:
+    if stations is None or stations.empty:
         raise ValueError(f"No weather stations found near ({lat:.4f}, {lon:.4f})")
 
     hourly_row = None
     for station_id in stations.index:
         candidate = ms.hourly(ms.Station(id=station_id), day_start, day_end).fetch()
-        if not candidate.empty:
-            closest_idx = candidate.index.get_indexer([start_dt], method="nearest")[0]
-            hourly_row = candidate.iloc[closest_idx]
-            break
+        # meteostat can return None (not just an empty DataFrame) when a
+        # station has no data source for the requested range.
+        if candidate is None or candidate.empty:
+            continue
+        closest_idx = candidate.index.get_indexer([start_dt], method="nearest")[0]
+        hourly_row = candidate.iloc[closest_idx]
+        break
 
     if hourly_row is None:
         raise ValueError(

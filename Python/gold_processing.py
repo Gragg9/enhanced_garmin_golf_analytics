@@ -1,3 +1,5 @@
+# handicap_calc.py   (rename to whatever fits your project's naming)
+
 import duckdb
 import pandas as pd
 from dataclasses import dataclass
@@ -110,6 +112,7 @@ class HandicapHistory:
                 f"Invalid handicap differential: {differential}"
             )
         self.previous_diffs.append(differential)
+
 
 # ------------------------------------------------------------
 # Round processor
@@ -377,175 +380,178 @@ class RoundProcessor:
 # Main execution
 # ------------------------------------------------------------
 
-con = duckdb.connect(DB_PATH)
+def main():
+
+    con = duckdb.connect(DB_PATH)
+
+    try:
+        rounds_df = con.execute("""
+        WITH inter AS (
+        SELECT
+            r.round_id,
+            r.course_id,
+            r.course,
+            r.city,
+            r.state,
+            r.start_time,
+            r.end_time,
+            r.tee_box,
+            r.tee_rating,
+            r.tee_slope,
+            r.holes_completed,
+            r.temp_f,
+            r.wind_speed_mph,
+            r.precip_mm,
+            r.steps,
+            r.round_type,
+            SUM(h.strokes) AS total_score,
+            SUM(h.par) AS course_par
+        FROM rounds_stage r
+        JOIN holes_stage h
+            USING(round_id)
+        GROUP BY ALL
+        ORDER BY r.end_time)
+
+        SELECT *, 
+            RANK() OVER (
+                PARTITION BY course
+                ORDER BY total_score) AS course_rank
+        FROM inter 
+                                
+        """).fetchdf()
+
+        holes_df = con.execute("""
+        SELECT
+            round_id,
+            hole,
+            par,
+            strokes,
+            putts,
+            penalties,
+            hole_handicap,
+            fairway_outcome,
+            CASE WHEN strokes - putts <= par - 2 THEN 1 ELSE 0 END AS GIR,
+            CASE WHEN strokes - putts <= par - 1 THEN 1 ELSE 0 END AS BGIR
+        FROM holes_stage
+        ORDER BY
+            round_id,
+            hole
+        """).fetchdf()
+
+        holes_by_round = {
+            round_id: group.copy()
+            for round_id, group
+            in holes_df.groupby("round_id")
+        }
+
+        history = HandicapHistory()
+        processor = RoundProcessor()
+
+        round_results = []
+        hole_results = []
+
+        rounds_df = rounds_df.sort_values(
+            "end_time"
+        ).reset_index(drop=True)
+
+        for _, round_row in rounds_df.iterrows():
+
+            handicap_before = history.handicap_before()
+
+            holes = holes_by_round[round_row.round_id]
+
+            round_result, round_holes = processor.process_round(
+                round_row,
+                holes,
+                handicap_before
+            )
+
+            history.add_differential(
+                round_result.handicap_diff
+            )
+
+            # Handicap Index once this round's differential has been
+            # folded into the rolling history — i.e. the "current"
+            # index as of this round, vs. handicap_before which is
+            # the index entering it.
+            round_result.handicap_after = history.handicap_before()
+
+            round_results.append(round_result)
+            hole_results.extend(round_holes)
+
+        # ------------------------------------------------------------
+        # Write gold tables
+        # ------------------------------------------------------------
+
+        rounds_gold_df = pd.DataFrame(
+            [
+                vars(r)
+                for r in round_results
+            ]
+        )
+
+        # handicap_diff_rank can't be computed until every round has
+        # been processed, so it's added as a post-process step
+        # (mirrors SQL RANK() semantics: ties share a rank, next rank
+        # skips accordingly).
+        rounds_gold_df["handicap_diff_rank"] = (
+            rounds_gold_df["handicap_diff"]
+            .rank(method="min")
+            .astype(int)
+        )
+
+        holes_gold_df = pd.DataFrame(
+            [
+                vars(h)
+                for h in hole_results
+            ]
+        )
+
+        con.register(
+            "rounds_gold_df",
+            rounds_gold_df
+        )
+
+        con.register(
+            "holes_gold_df",
+            holes_gold_df
+        )
+
+        con.execute("""
+        CREATE OR REPLACE TABLE rounds_gold AS
+        WITH base AS (
+            SELECT *
+            FROM rounds_gold_df
+        ),
+        latest_20 AS (
+            SELECT round_id
+            FROM base
+            QUALIFY ROW_NUMBER() OVER (ORDER BY end_time DESC) <= 20
+        ),
+        ranked AS (
+            SELECT b.round_id,
+                RANK() OVER (ORDER BY b.handicap_diff) <= 8 AS index_round
+            FROM base b
+            JOIN latest_20
+                USING (round_id)
+        )
+        SELECT base.*,
+            COALESCE(ranked.index_round, FALSE) AS index_round
+        FROM base
+        LEFT JOIN ranked
+            USING (round_id)
+        ORDER BY handicap_diff_rank
+        """)
+
+        con.execute("""
+        CREATE OR REPLACE TABLE holes_gold AS
+        SELECT *
+        FROM holes_gold_df
+        """)
+
+    finally:
+        con.close()
 
 
-rounds_df = con.execute("""
-WITH inter AS (
-SELECT
-    r.round_id,
-    r.course_id,
-    r.course,
-    r.city,
-    r.state,
-    r.start_time,
-    r.end_time,
-    r.tee_box,
-    r.tee_rating,
-    r.tee_slope,
-    r.holes_completed,
-    r.temp_f,
-    r.wind_speed_mph,
-    r.precip_mm,
-    r.steps,
-    r.round_type,
-    SUM(h.strokes) AS total_score,
-    SUM(h.par) AS course_par
-FROM rounds_stage r
-JOIN holes_stage h
-    USING(round_id)
-GROUP BY ALL
-ORDER BY r.end_time)
-
-SELECT *, 
-    RANK() OVER (
-        PARTITION BY course
-        ORDER BY total_score) AS course_rank
-FROM inter 
-                        
-""").fetchdf()
-
-
-holes_df = con.execute("""
-SELECT
-    round_id,
-    hole,
-    par,
-    strokes,
-    putts,
-    penalties,
-    hole_handicap,
-    fairway_outcome,
-    CASE WHEN strokes - putts <= par - 2 THEN 1 ELSE 0 END AS GIR,
-    CASE WHEN strokes - putts <= par - 1 THEN 1 ELSE 0 END AS BGIR
-FROM holes_stage
-ORDER BY
-    round_id,
-    hole
-""").fetchdf()
-
-
-holes_by_round = {
-    round_id: group.copy()
-    for round_id, group
-    in holes_df.groupby("round_id")
-}
-
-
-history = HandicapHistory()
-processor = RoundProcessor()
-
-round_results = []
-hole_results = []
-
-rounds_df = rounds_df.sort_values(
-    "end_time"
-).reset_index(drop=True)
-
-for _, round_row in rounds_df.iterrows():
-
-    handicap_before = history.handicap_before()
-
-    holes = holes_by_round[round_row.round_id]
-
-    round_result, round_holes = processor.process_round(
-        round_row,
-        holes,
-        handicap_before
-    )
-
-    history.add_differential(
-        round_result.handicap_diff
-    )
-
-    # Handicap Index once this round's differential has been folded
-    # into the rolling history — i.e. the "current" index as of
-    # this round, vs. handicap_before which is the index entering it.
-    round_result.handicap_after = history.handicap_before()
-
-    round_results.append(round_result)
-    hole_results.extend(round_holes)
-
-
-# ------------------------------------------------------------
-# Write gold tables
-# ------------------------------------------------------------
-
-rounds_gold_df = pd.DataFrame(
-    [
-        vars(r)
-        for r in round_results
-    ]
-)
-
-# handicap_diff_rank can't be computed until every round has been
-# processed, so it's added as a post-process step (mirrors SQL RANK()
-# semantics: ties share a rank, next rank skips accordingly).
-rounds_gold_df["handicap_diff_rank"] = (
-    rounds_gold_df["handicap_diff"]
-    .rank(method="min")
-    .astype(int)
-)
-
-holes_gold_df = pd.DataFrame(
-    [
-        vars(h)
-        for h in hole_results
-    ]
-)
-
-
-con.register(
-    "rounds_gold_df",
-    rounds_gold_df
-)
-
-con.register(
-    "holes_gold_df",
-    holes_gold_df
-)
-
-
-con.execute("""
-CREATE OR REPLACE TABLE rounds_gold AS
-WITH base AS (
-    SELECT *
-    FROM rounds_gold_df
-),
-latest_20 AS (
-    SELECT round_id
-    FROM base
-    QUALIFY ROW_NUMBER() OVER (ORDER BY end_time DESC) <= 20
-),
-ranked AS (
-    SELECT b.round_id,
-        RANK() OVER (ORDER BY b.handicap_diff) <= 8 AS index_round
-    FROM base b
-    JOIN latest_20
-        USING (round_id)
-)
-SELECT base.*,
-    COALESCE(ranked.index_round, FALSE) AS index_round
-FROM base
-LEFT JOIN ranked
-    USING (round_id)
-ORDER BY handicap_diff_rank
-""")
-
-
-con.execute("""
-CREATE OR REPLACE TABLE holes_gold AS
-SELECT *
-FROM holes_gold_df
-""")
-
+if __name__ == "__main__":
+    main()
