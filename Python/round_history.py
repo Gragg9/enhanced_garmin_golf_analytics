@@ -99,6 +99,7 @@ def load_round_detail(round_id):
             h.penalties,
             h.GIR,
             h.BGIR,
+            h.fairway_outcome,
             h.strokes - avg.avg_strokes AS diff_from_avg,
             h.strokes - best_h.strokes AS diff_from_best
         FROM holes_gold h
@@ -294,7 +295,7 @@ def render_recent_round_tab():
     selected_label = st.selectbox(
         "Round",
         options=round_options["label"],
-        index=0  # most recent round first, since options are DESC
+        index=0
     )
 
     selected_round_id = round_options.loc[
@@ -304,6 +305,10 @@ def render_recent_round_tab():
     selected_round_id = selected_round_id.item()
 
     selected_round, detail = load_round_detail(selected_round_id)
+
+    st.session_state["selected_round"] = selected_round
+    st.session_state["detail"] = detail
+    st.session_state["selected_round_id"] = selected_round_id
 
     duration = selected_round["end_time"] - selected_round["start_time"]
     total_minutes = int(duration.total_seconds() // 60)
@@ -378,6 +383,235 @@ def render_recent_round_tab():
         )
         st.plotly_chart(fig_avg, width="stretch")
 
+    st.divider()
+
+    # --- GIR / BGIR Rate, season overview ---
+    st.subheader("GIR / BGIR Rate")
+
+    holes_with_date = filtered_holes.merge(
+        filtered_rounds[["round_id", "end_time", "course", "round_number"]],
+        on="round_id"
+    )
+
+    gir_by_round = (
+        holes_with_date
+        .groupby(["round_id", "end_time", "round_number", "course"])
+        .agg(
+            gir_rate=("GIR", "mean"),
+            bgir_rate=("BGIR", "mean"),
+            avg_putts=("putts", "mean")
+        )
+        .reset_index()
+        .sort_values("round_number")
+    )
+
+    fig_gir = go.Figure()
+
+    fig_gir.add_trace(go.Bar(
+        x=gir_by_round[rnd_x_col],
+        y=gir_by_round["gir_rate"] * 100,
+        name="GIR %",
+        marker_color="yellowgreen",
+        hovertemplate=f"{rnd_x_hover}<br>GIR: %{{y:.0f}}%<extra></extra>"
+    ))
+    fig_gir.add_trace(go.Bar(
+        x=gir_by_round[rnd_x_col],
+        y=(gir_by_round["bgir_rate"] - gir_by_round["gir_rate"]) * 100,
+        name="BGIR %",
+        marker_color="#0d3d0e",
+        hovertemplate=f"{rnd_x_hover}<br>BGIR: %{{y:.0f}}%<extra></extra>"
+    ))
+    fig_gir.update_layout(
+        barmode="stack",
+        xaxis_title=rnd_x_title,
+        yaxis_title="% of Holes",
+        yaxis=dict(range=[0, 101]),
+        height=400
+    )
+
+    apply_round_axis(fig_gir, gir_by_round["round_number"], rnd_use_round_number)
+
+    st.plotly_chart(fig_gir, width="stretch")
+
+    col_c, col_d = st.columns(2)
+
+    with col_c:
+        st.subheader("Putts per Round")
+
+        plot_df = gir_by_round.copy()
+
+        # Highlight whichever round is selected in the dropdown above,
+        # rather than always the most recent.
+        selected_row_match = plot_df.loc[plot_df["round_id"] == selected_round_id]
+        highlighted = (
+            selected_row_match.iloc[0] if not selected_row_match.empty else plot_df.iloc[-1]
+        )
+
+        fig_putts = go.Figure()
+
+        # Bin geometry: values are always spaced 1/18 apart, so offsetting the
+        # bin edges by 1/36 centers each bar on its corresponding value.
+        bin_size = 1 / 18
+        bin_offset = 1 / 36
+        x_min = plot_df["avg_putts"].min()
+        x_max = plot_df["avg_putts"].max()
+        bin_start = x_min - bin_offset
+        bin_end = x_max + bin_offset
+
+        fig_putts.add_trace(go.Histogram(
+            x=plot_df["avg_putts"],
+            xbins=dict(start=bin_start, end=bin_end, size=bin_size),
+            marker=dict(color="#0d3d0e"),
+            hovertemplate="Avg Putts: %{x:.2f}<br>Rounds: %{y}<extra></extra>",
+            showlegend=False,
+        ))
+
+        n_bins = int(round((bin_end - bin_start) / bin_size))
+        bin_edges = bin_start + np.arange(n_bins + 1) * bin_size
+        counts, _ = np.histogram(plot_df["avg_putts"], bins=bin_edges)
+        bin_idx = min(
+            np.searchsorted(bin_edges, highlighted["avg_putts"], side="right") - 1,
+            n_bins - 1,
+        )
+        bar_center = (bin_edges[bin_idx] + bin_edges[bin_idx + 1]) / 2
+        bar_height = counts[bin_idx]
+
+        fig_putts.add_trace(go.Scatter(
+            x=[bar_center],
+            y=[bar_height + 0.5],
+            mode="markers",
+            marker=dict(symbol="triangle-down", color="yellowgreen", size=14),
+            customdata=[[
+                highlighted["end_time"].strftime("%Y-%m-%d"),
+                highlighted["course"],
+            ]],
+            hovertemplate=(
+                "Selected round<br>"
+                "%{customdata[0]}<br>"
+                "%{customdata[1]}<br>"
+                "Avg Putts: " + f"{highlighted['avg_putts']:.2f}" + "<extra></extra>"
+            ),
+            showlegend=False,
+        ))
+
+        bin_centers = bin_start + np.arange(n_bins) * bin_size + bin_size / 2
+        bin_labels = [f"{center:.2f}" for center in bin_centers]
+
+        fig_putts.update_layout(
+            xaxis_title="Avg Putts per Hole",
+            yaxis_title="Rounds",
+            bargap=0.05,
+            height=350,
+            showlegend=False,
+            xaxis=dict(
+                tickvals=bin_centers,
+                ticktext=bin_labels,
+            ),
+        )
+
+        st.plotly_chart(fig_putts, width="stretch")
+
+    with col_d:
+        st.subheader("Fairway Outcomes")
+
+        fw_counts = (
+            filtered_holes["fairway_outcome"]
+            .value_counts()
+            .reset_index()
+        )
+        fw_counts.columns = ["fairway_outcome", "count"]
+        fw_counts["pct"] = fw_counts["count"] / fw_counts["count"].sum() * 100
+
+        angle_map = {"LEFT": 130, "HIT": 90, "RIGHT": 50}
+
+        fw_counts = fw_counts[fw_counts["fairway_outcome"].isin(angle_map)]
+
+        if fw_counts.empty:
+            st.info("No fairway outcome data available for the current filters.")
+        else:
+            fw_counts["angle"] = fw_counts["fairway_outcome"].map(angle_map)
+            fw_counts = fw_counts.sort_values("angle")
+            fw_counts["label"] = fw_counts["pct"].round(0).astype(int).astype(str) + "%"
+
+            fig_fw = go.Figure()
+
+            for _, row in fw_counts.iterrows():
+                fig_fw.add_trace(go.Barpolar(
+                    r=[row["pct"]],
+                    theta=[row["angle"]],
+                    width=[40],
+                    marker_color="#0d3d0e",
+                    name=row["fairway_outcome"],
+                    hovertext=f"Season: {row['label']}",
+                    hoverinfo="text",
+                    showlegend=False
+                ))
+
+            label_r = fw_counts["pct"] + fw_counts["pct"].max() * 0.12
+            fig_fw.add_trace(go.Scatterpolar(
+                r=label_r,
+                theta=fw_counts["angle"],
+                mode="text",
+                text=fw_counts["label"],
+                textfont=dict(size=13, color="white"),
+                showlegend=False,
+                hoverinfo="skip",
+            ))
+
+            lr_counts = (
+                detail["fairway_outcome"]
+                .value_counts()
+                .reset_index()
+            )
+            lr_counts.columns = ["fairway_outcome", "count"]
+            lr_counts["pct"] = lr_counts["count"] / lr_counts["count"].sum() * 100
+            lr_counts = lr_counts[lr_counts["fairway_outcome"].isin(angle_map)]
+            lr_counts["angle"] = lr_counts["fairway_outcome"].map(angle_map)
+            lr_counts = lr_counts.sort_values("angle")
+
+            if not lr_counts.empty:
+                fig_fw.add_trace(go.Scatterpolar(
+                    r=lr_counts["pct"],
+                    theta=lr_counts["angle"],
+                    mode="markers",
+                    marker=dict(
+                        size=10,
+                        color="#9ACD32"
+                    ),
+                    name="Selected Round",
+                    hovertext=[f"Selected Round: {p:.0f}%" for p in lr_counts["pct"]],
+                    hoverinfo="text",
+                    showlegend=True
+                ))
+
+            max_r = fw_counts["pct"].max()
+            if not lr_counts.empty:
+                max_r = max(max_r, lr_counts["pct"].max())
+
+            fig_fw.update_layout(
+                height=350,
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                polar=dict(
+                    bgcolor="rgba(0,0,0,0)",
+                    sector=[0, 180],
+                    hole=0,
+                    radialaxis=dict(visible=False, range=[0, max_r * 1.3]),
+                    angularaxis=dict(
+                        rotation=0,
+                        direction="counterclockwise",
+                        tickmode="array",
+                        tickvals=list(fw_counts["angle"]),
+                        ticktext=list(fw_counts["fairway_outcome"]),
+                    ),
+                ),
+                legend=dict(orientation="h", yanchor="bottom", y=-0.2, xanchor="center", x=0.5),
+            )
+
+            st.plotly_chart(fig_fw, width="stretch")
+
+    st.divider()
+
     st.subheader("Scorecard Detail")
 
     st.dataframe(
@@ -417,7 +651,7 @@ date_range = st.sidebar.date_input(
 st.sidebar.header("Display")
 
 x_axis_mode = st.sidebar.radio(
-    "X-axis (over-time charts)",
+    "X-axis for Index Chart",
     options=["Date", "Round Played"],
     horizontal=True
 )
@@ -468,8 +702,12 @@ def x_axis_config(use_round_number):
 use_round_number = (x_axis_mode == "Round Played")
 x_col, x_title, x_hover = x_axis_config(use_round_number)
 
+# Fixed round-number axis config for every chart EXCEPT Handicap Index Over Time
+rnd_x_col, rnd_x_title, rnd_x_hover = x_axis_config(True)
+rnd_use_round_number = True
 
-def apply_round_axis(fig, round_number_series):
+
+def apply_round_axis(fig, round_number_series, use_round_number):
     """
     When in 'Round Played' mode, pin the x-axis to the actual range
     of round numbers with minimal padding, instead of letting Plotly
@@ -487,7 +725,7 @@ def apply_round_axis(fig, round_number_series):
         range=[r_min - 0.5, r_max + 0.5]
     )
 
-def add_recent20_line(fig, plot_df):
+def add_recent20_line(fig, plot_df, x_col, use_round_number):
     """
     Draws a vertical marker between the 20th and 21st most recent rounds
     (i.e. between the oldest round counted in the trailing 20, and the
@@ -525,17 +763,14 @@ BAR_SCROLL_THRESHOLD = 30  # once round count exceeds this, add a range slider
 BAR_VISIBLE_WINDOW = 20    # default zoomed-in window size when the slider appears
 
 
-def configure_bar_axis(fig, plot_df):
+def configure_bar_axis(fig, plot_df, x_col, use_round_number):
     """
     Adjusts bar spacing based on how many rounds are in view, and adds
     a range slider (initially zoomed to the most recent BAR_VISIBLE_WINDOW
     rounds) once the round count exceeds BAR_SCROLL_THRESHOLD.
-    Call this AFTER apply_round_axis / add_recent20_line so it can
-    override the default full-range x-axis when the slider is needed.
     """
     n = len(plot_df)
 
-    # Tighter gaps as bar count grows, so bars don't get comically thin/thick.
     if n <= 15:
         bargap = 0.4
     elif n <= 40:
@@ -561,7 +796,6 @@ def configure_bar_axis(fig, plot_df):
         rangeslider_visible=True,
         range=x_range,
     )
-
 
 # ------------------------------------------------------------
 # Top-line metrics (round history)
@@ -593,10 +827,9 @@ col3.metric(
 # Tabs
 # ------------------------------------------------------------
 
-tab_index, tab_courses, tab_scoring, tab_recent_round = st.tabs([
+tab_index, tab_courses, tab_recent_round = st.tabs([
     "Handicap Index & Differentials",
     "Courses",
-    "Scoring Detail",
     "Recent Round"
 ])
 
@@ -631,7 +864,7 @@ with tab_index:
         height=450
     )
 
-    apply_round_axis(fig, index_history["round_number"])
+    apply_round_axis(fig, index_history["round_number"], use_round_number)
 
     st.plotly_chart(fig, width="stretch")
 #---------------------------------------------
@@ -642,12 +875,12 @@ with tab_index:
     fig_diff = go.Figure()
 
     fig_diff.add_trace(go.Bar(
-        x=diff_df[x_col],
+        x=diff_df[rnd_x_col],
         y=diff_df["handicap_diff"],
         name="Handicap Differential",
         marker=dict(
             color=np.where(
-                diff_df["handicap_diff"].rank(method="min", ascending=True) <= 8,
+                diff_df["handicap_diff"].rank(method="first", ascending=True) <= 8,
                 "yellowgreen",
                 "#0d3d0e"
             )
@@ -670,7 +903,7 @@ with tab_index:
     ))
 
     fig_diff.update_layout(
-        xaxis_title=x_title,
+        xaxis_title=rnd_x_title,
         yaxis_title="Handicap Differential",
         height=600
     )
@@ -683,14 +916,14 @@ with tab_index:
             line_width=0.8,
         )
 
-    apply_round_axis(fig_diff, diff_df["round_number"])
-    add_recent20_line(fig_diff, diff_df)
-    configure_bar_axis(fig_diff, diff_df)
+    apply_round_axis(fig_diff, diff_df["round_number"], rnd_use_round_number)
+    add_recent20_line(fig_diff, diff_df, rnd_x_col, rnd_use_round_number)
+    configure_bar_axis(fig_diff, diff_df, rnd_x_col, rnd_use_round_number)
 
     st.plotly_chart(fig_diff, width="stretch")
 
     st.caption(
-        "Red markers indicate rounds whose differential is currently "
+        "Highlighted bars indicate rounds whose differential is currently "
         "one of the lowest 8 of the trailing 20 and counts toward "
         "the Handicap Index calculation."
     )
@@ -830,146 +1063,6 @@ with tab_courses:
             hide_index=True
         )
 
-
-# --- Tab 3: Scoring detail (from holes_gold) --------------------
-
-with tab_scoring:
-    st.subheader("GIR / BGIR Rate")
-
-    holes_with_date = filtered_holes.merge(
-        filtered_rounds[["round_id", "end_time", "course", "round_number"]],
-        on="round_id"
-    )
-
-    gir_by_round = (
-        holes_with_date
-        .groupby(["round_id", "end_time", "round_number", "course"])
-        .agg(
-            gir_rate=("GIR", "mean"),
-            bgir_rate=("BGIR", "mean"),
-            avg_putts=("putts", "mean")
-        )
-        .reset_index()
-        .sort_values("round_number")
-    )
-    fig_gir = go.Figure()
-
-    fig_gir.add_trace(go.Bar(
-        x=gir_by_round[x_col],
-        y=gir_by_round["gir_rate"] * 100,
-        name="GIR %",
-        marker_color="yellowgreen",
-        hovertemplate=f"{x_hover}<br>GIR: %{{y:.0f}}%<extra></extra>"
-    ))
-    fig_gir.add_trace(go.Bar(
-        x=gir_by_round[x_col],
-        y=(gir_by_round["bgir_rate"] - gir_by_round["gir_rate"]) * 100,
-        name="BGIR %",
-        marker_color="#0d3d0e",
-        hovertemplate=f"{x_hover}<br>BGIR: %{{y:.0f}}%<extra></extra>"
-    ))
-    fig_gir.update_layout(
-        barmode="stack",
-        xaxis_title=x_title,
-        yaxis_title="% of Holes",
-        yaxis=dict(range=[0, 101]),
-        height=400
-    )
-
-    apply_round_axis(fig_gir, gir_by_round["round_number"])
-
-    st.plotly_chart(fig_gir, width="stretch")
-
-    col_c, col_d = st.columns(2)
-
-with col_c:
-    st.subheader("Putts per Round")
-
-    plot_df = gir_by_round.copy()
-    rng = np.random.default_rng(42)
-    plot_df["jitter"] = rng.uniform(-0.15, 0.15, size=len(plot_df))
-
-    most_recent = plot_df.iloc[-1]
-    rest = plot_df.iloc[:-1]
-
-    fig_putts = go.Figure()
-
-    q1 = plot_df["avg_putts"].quantile(0.25)
-    q3 = plot_df["avg_putts"].quantile(0.75)
-
-    fig_putts.add_shape(
-        type="rect",
-        x0=q1, x1=q3,
-        y0=-0.2, y1=0.2,
-        fillcolor="rgba(255,255,255,0.2)",
-        line=dict(width=0),
-    )
-
-    fig_putts.add_vline(
-        x=plot_df["avg_putts"].median(),
-        line_color="#eeeeee",
-        line_width=1,
-    )
-
-    fig_putts.add_trace(go.Scatter(
-        x=rest["avg_putts"],
-        y=rest["jitter"],
-        mode="markers",
-        marker=dict(color="#0d3d0e", size=8),
-        customdata=np.stack([
-            rest["end_time"].dt.strftime("%Y-%m-%d"),
-            rest["course"]
-        ], axis=-1),
-        hovertemplate=(
-            "%{customdata[0]}<br>"
-            "%{customdata[1]}<br>"
-            "Avg Putts: %{x:.2f}<extra></extra>"
-        ),
-        showlegend=False,
-    ))
-
-    fig_putts.add_trace(go.Scatter(
-        x=[most_recent["avg_putts"]],
-        y=[0],
-        mode="markers",
-        marker=dict(color="yellowgreen", size=12),
-        customdata=[[
-            most_recent["end_time"].strftime("%Y-%m-%d"),
-            most_recent["course"]
-        ]],
-        hovertemplate=(
-            "%{customdata[0]}<br>"
-            "%{customdata[1]}<br>"
-            "Avg Putts: %{x:.2f}<extra></extra>"
-        ),
-        showlegend=False,
-    ))
-
-    fig_putts.update_layout(
-        xaxis_title="Avg Putts per Hole",
-        yaxis=dict(visible=False, range=[-1, 1]),
-        height=350,
-        showlegend=False,
-    )
-
-    st.plotly_chart(fig_putts, width="stretch")
-
-    with col_d:
-        st.subheader("Fairway Outcomes")
-        fw_counts = (
-            filtered_holes["fairway_outcome"]
-            .value_counts()
-            .reset_index()
-        )
-        fw_counts.columns = ["fairway_outcome", "count"]
-        fig_fw = px.pie(
-            fw_counts,
-            names="fairway_outcome",
-            values="count",
-            hole=0.4
-        )
-        fig_fw.update_layout(height=350)
-        st.plotly_chart(fig_fw, width="stretch")
 # --- Tab 4: Recent round detail ----------------------------------
 
 with tab_recent_round:
