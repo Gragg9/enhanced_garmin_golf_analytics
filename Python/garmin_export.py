@@ -52,21 +52,35 @@ def refresh_login(p):
     context.close()
     print("--- Login refreshed. ---\n")
 
+def is_valid_scorecard_payload(data: dict) -> bool:
+    return (
+        isinstance(data, dict)
+        and "scorecardDetails" in data
+        and "courseSnapshots" in data
+        and data["scorecardDetails"]
+        and data["courseSnapshots"]
+    )
 
 def fetch_scorecard(context, scorecard_id):
-    """Navigates to a scorecard page and intercepts the detail API response."""
     page = context.new_page()
-    result = {"status": -1, "data": None}
+    result = {"status": -1, "data": None, "url": None}
 
     def handle_response(response):
         if "scorecard/detail" in response.url and response.request.resource_type in ("xhr", "fetch"):
+            print(f"  [debug] matched response: {response.status} {response.url}")
             if response.status == 200:
                 try:
-                    result["data"] = response.json()
-                    result["status"] = 200
-                except Exception:
-                    pass
-            else:
+                    body = response.json()
+                    print(f"  [debug] body keys: {list(body.keys()) if isinstance(body, dict) else type(body)}")
+                    # Only accept it if it looks like the real payload —
+                    # don't let an empty/decoy response overwrite a good one
+                    if isinstance(body, dict) and body:
+                        result["data"] = body
+                        result["status"] = 200
+                        result["url"] = response.url
+                except Exception as e:
+                    print(f"  [debug] json parse failed: {e}")
+            elif result["status"] != 200:
                 result["status"] = response.status
 
     page.on("response", handle_response)
@@ -104,38 +118,42 @@ def main():
             status, data = fetch_scorecard(context, current_id)
 
             if status == 200 and data is not None:
-                refreshed_this_round = False
+                if not is_valid_scorecard_payload(data):
+                    print(f"Scorecard {current_id} returned 200 but payload looks incomplete "
+                          f"(keys={list(data.keys())}). Not saving or checkpointing.")
+                    # decide: retry, skip, or stop — see below
+                    ...
+                else:
+                    refreshed_this_round = False
 
-                out_path = os.path.join(OUTPUT_DIR, f"scorecard_{current_id}.json")
-                with open(out_path, "w") as f:
-                    json.dump(data, f, indent=2)
-                collected += 1
-                print(f"[{collected}] Saved scorecard {current_id}")
+                    out_path = os.path.join(OUTPUT_DIR, f"scorecard_{current_id}.json")
+                    with open(out_path, "w") as f:
+                        json.dump(data, f, indent=2)
+                    collected += 1
+                    print(f"[{collected}] Saved scorecard {current_id}")
 
-                # Save checkpoint immediately after each success, so a
-                # mid-run crash doesn't lose progress or re-fetch old rounds.
-                save_checkpoint(current_id)
+                    save_checkpoint(current_id)
 
-                try:
-                    details = data.get("scorecardDetails", [{}])[0]
-                    next_prev = details.get("nextPreviousScorecardIdsApiModel", {})
-                    next_id = next_prev.get("nextScorecardId")
-                except Exception:
-                    next_id = None
+                    try:
+                        details = data.get("scorecardDetails", [{}])[0]
+                        next_prev = details.get("nextPreviousScorecardIdsApiModel", {})
+                        next_id = next_prev.get("nextScorecardId")
+                    except Exception:
+                        next_id = None
 
-                if not next_id:
-                    print("No newer scorecard found. Caught up to most recent round.")
-                    break
+                    if not next_id:
+                        print("No newer scorecard found. Caught up to most recent round.")
+                        break
 
-                current_id = str(next_id)
-                time.sleep(DELAY_SECONDS)
+                    current_id = str(next_id)
+                    time.sleep(DELAY_SECONDS)
 
             else:
                 print(f"Failed on scorecard {current_id}. Status: {status}")
 
                 if not refreshed_this_round:
                     context.close()
-                    refresh_login(p)          # <-- pass the existing Playwright instance
+                    refresh_login(p)
                     refreshed_this_round = True
                     context = p.chromium.launch_persistent_context(
                         user_data_dir=USER_DATA_DIR,

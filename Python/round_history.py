@@ -868,65 +868,65 @@ with tab_index:
 
     st.plotly_chart(fig, width="stretch")
 #---------------------------------------------
-    st.subheader("Handicap Differential History")
+st.subheader("Handicap Differential History")
 
-    diff_df = filtered_rounds.copy()
+diff_df = filtered_rounds.copy()
 
-    fig_diff = go.Figure()
+fig_diff = go.Figure()
 
-    fig_diff.add_trace(go.Bar(
-        x=diff_df[rnd_x_col],
-        y=diff_df["handicap_diff"],
-        name="Handicap Differential",
-        marker=dict(
-            color=np.where(
-                diff_df["handicap_diff"].rank(method="first", ascending=True) <= 8,
-                "yellowgreen",
-                "#0d3d0e"
-            )
-        ),
-        text=diff_df["handicap_diff"],
-        texttemplate="%{text:.1f}",
-        textposition="outside",
-        textfont=dict(color="white"),
-        customdata=np.stack([
-            diff_df["date"].astype(str),
-            diff_df["course"],
-            diff_df["total_score"]
-        ], axis=-1),
-        hovertemplate=(
-            "%{customdata[0]}<br>"
-            "%{customdata[1]}<br>"
-            "Score: %{customdata[2]}<br>"
-            "Diff: %{y:.1f}<extra></extra>"
+fig_diff.add_trace(go.Bar(
+    x=diff_df[rnd_x_col],
+    y=diff_df["handicap_diff"],
+    name="Handicap Differential",
+    marker=dict(
+        color=np.where(
+            diff_df["index_round"],
+            "yellowgreen",
+            "#0d3d0e"
         )
-    ))
+    ),
+    text=diff_df["handicap_diff"],
+    texttemplate="%{text:.1f}",
+    textposition="outside",
+    textfont=dict(color="white"),
+    customdata=np.stack([
+        diff_df["date"].astype(str),
+        diff_df["course"],
+        diff_df["total_score"]
+    ], axis=-1),
+    hovertemplate=(
+        "%{customdata[0]}<br>"
+        "%{customdata[1]}<br>"
+        "Score: %{customdata[2]}<br>"
+        "Diff: %{y:.1f}<extra></extra>"
+    )
+))
 
-    fig_diff.update_layout(
-        xaxis_title=rnd_x_title,
-        yaxis_title="Handicap Differential",
-        height=600
+fig_diff.update_layout(
+    xaxis_title=rnd_x_title,
+    yaxis_title="Handicap Differential",
+    height=600
+)
+
+if pd.notna(latest_round_row["handicap_after"]):
+    fig_diff.add_hline(
+        y=latest_round_row["handicap_after"],
+        line_dash="solid",
+        line_color="white",
+        line_width=0.8,
     )
 
-    if pd.notna(latest_round_row["handicap_after"]):
-        fig_diff.add_hline(
-            y=latest_round_row["handicap_after"],
-            line_dash="solid",
-            line_color="white",
-            line_width=0.8,
-        )
+apply_round_axis(fig_diff, diff_df["round_number"], rnd_use_round_number)
+add_recent20_line(fig_diff, diff_df, rnd_x_col, rnd_use_round_number)
+configure_bar_axis(fig_diff, diff_df, rnd_x_col, rnd_use_round_number)
 
-    apply_round_axis(fig_diff, diff_df["round_number"], rnd_use_round_number)
-    add_recent20_line(fig_diff, diff_df, rnd_x_col, rnd_use_round_number)
-    configure_bar_axis(fig_diff, diff_df, rnd_x_col, rnd_use_round_number)
+st.plotly_chart(fig_diff, width="stretch")
 
-    st.plotly_chart(fig_diff, width="stretch")
-
-    st.caption(
-        "Highlighted bars indicate rounds whose differential is currently "
-        "one of the lowest 8 of the trailing 20 and counts toward "
-        "the Handicap Index calculation."
-    )
+st.caption(
+    "Highlighted bars indicate rounds whose differential is currently "
+    "one of the lowest 8 of the trailing 20 and counts toward "
+    "the Handicap Index calculation."
+)
 
 
 # --- Tab 2: Course breakdown -----------------------------------
